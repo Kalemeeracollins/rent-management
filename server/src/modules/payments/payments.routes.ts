@@ -18,7 +18,7 @@ paymentsRouter.get("/", validate(listFilterSchema), listPayments);
 paymentsRouter.get("/:id", validate(idSchema), getPayment);
 paymentsRouter.post(
   "/",
-  authorize("OWNER", "ADMIN", "ACCOUNTANT"),
+  authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN", "ACCOUNTANT"),
   validate(paymentSchema),
   createPayment,
 );

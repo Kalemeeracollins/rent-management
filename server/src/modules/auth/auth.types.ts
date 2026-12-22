@@ -7,6 +7,11 @@ export type AuthUser = {
   password_hash: string;
   role: Role;
   status: string;
+  organization_id: number;
+  mfa_secret?: Buffer | null;
+  mfa_enabled_at?: Date | null;
 };
 
-export type AuthClaims = Pick<AuthUser, "id" | "name" | "email" | "role">;
+export type AuthClaims = Pick<AuthUser, "id" | "name" | "email" | "role"> & {
+  organizationId: number;
+};

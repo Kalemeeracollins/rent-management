@@ -1,14 +1,12 @@
 import { app } from "./app.js";
 import { env } from "./config/env.js";
 import { migrateDatabase } from "./database/migrate.js";
-import { ensureDemoAccounts } from "./database/demo.js";
 
 async function start() {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 10; attempt += 1) {
     try {
       await migrateDatabase();
-      await ensureDemoAccounts();
       lastError = undefined;
       break;
     } catch (error) {

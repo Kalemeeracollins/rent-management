@@ -1,11 +1,11 @@
-# Muto Buildings & City View Management
+# RentDesk
 
-A full-stack building and tenant management demo branded for CK WEB TECH. The client is a responsive Next.js dashboard and the server is an Express REST API backed by MySQL.
+A multi-tenant commercial building and tenant management platform. The Next.js PWA is the management interface and the Express REST API is backed by MySQL.
 
 ## Start
 
-1. Copy `.env.example` to `.env` and set database values.
-2. Start MySQL. The API automatically creates the `building_management` database, applies pending migrations, and only then starts listening. You can also run `npm run migrate` in `server` manually.
+1. Copy `.env.example` to `.env` and replace the database password, MySQL root password, and `JWT_SECRET` with unique values. Production databases must exist before the API starts; the API migration user needs privileges to create/alter tables in the configured database.
+2. Start MySQL. The API creates the `building_management` database, applies pending module migrations in dependency order, and only then starts listening. You can also run `npm run migrate` in `server` manually.
 3. Run `npm install && npm run seed` in `server` to provision the owner and fictional tenant leases.
 4. Run `npm start` in `server`.
 5. Run `npm install && npm run dev` in `client`.
@@ -22,7 +22,7 @@ The client includes fictional fallback records for two properties, tenants, bala
 
 ## Architecture
 
-`client` presents the management workspace. `server` owns authentication, authorization, validation, SQL access, financial transactions, and audit logging. `database/schema.sql` defines normalized tables, DECIMAL money fields, foreign keys, and indexes.
+`client` presents the management workspace. `server` owns authentication, authorization, validation, SQL access, financial transactions, and audit logging. Each database table is created by an idempotent migration in its owning `server/src/modules/*` directory. The migration runner tracks applied module migrations and serializes concurrent startup migrations with a MySQL advisory lock. Demo accounts are provisioned only outside production; production credentials must be provisioned separately.
 
 ## Verification
 
@@ -31,3 +31,10 @@ The client includes fictional fallback records for two properties, tenants, bala
 - Tests: `cd server && npm test`
 
 See `server/docs/` and `docs/` for deployment, security, API, database, demo, and testing notes.
+npm run seed
+Demo accounts:
+Role	Email	Password
+Super Admin	demo.superadmin@example.com	DemoPass123!
+Owner	demo.owner@example.com	DemoPassword123!
+Manager	demo.manager@example.com	DemoPass123!
+Tenant	demo.tenant@example.com	DemoPass123!

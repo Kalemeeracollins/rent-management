@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { hash as hashArgon2id, Algorithm } from "@node-rs/argon2";
 import { pool, closeDatabase } from "../src/database/pool.js";
 
 const ownerPassword = process.env.DEMO_OWNER_PASSWORD ?? "DemoPassword123!";
@@ -17,8 +17,12 @@ async function main() {
   const connection = await pool.getConnection();
   try {
     await connection.beginTransaction();
-    const ownerHash = await bcrypt.hash(ownerPassword, 12);
-    const adminHash = await bcrypt.hash(adminPassword, 12);
+    const ownerHash = await hashArgon2id(ownerPassword, {
+      algorithm: Algorithm.Argon2id,
+    });
+    const adminHash = await hashArgon2id(adminPassword, {
+      algorithm: Algorithm.Argon2id,
+    });
     await connection.execute(
       "INSERT INTO users(name,email,phone,password_hash,role,status) VALUES(?,?,?,?,'OWNER','ACTIVE') ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash),role='OWNER',status='ACTIVE'",
       ["Joseph Owino", ownerEmail, "0700 000 000", ownerHash],
@@ -26,6 +30,49 @@ async function main() {
     await connection.execute(
       "INSERT INTO users(name,email,phone,password_hash,role,status) VALUES(?,?,?,?,'ADMIN','ACTIVE') ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash),role='ADMIN',status='ACTIVE'",
       ["Demo Administrator", adminEmail, "0700 111 111", adminHash],
+    );
+    const [[organization]] = (await connection.query(
+      "SELECT id FROM organizations WHERE slug='default-organization'",
+    )) as unknown as [[{ id: number }], unknown];
+    await connection.execute(
+      "UPDATE users SET organization_id=? WHERE email IN (?,?)",
+      [organization.id, ownerEmail, adminEmail],
+    );
+    await connection.execute(
+      `INSERT INTO organization_memberships(organization_id,user_id,role,status)
+       SELECT ?,id,role,'ACTIVE' FROM users WHERE email IN (?,?)
+       ON DUPLICATE KEY UPDATE role=VALUES(role),status='ACTIVE'`,
+      [organization.id, ownerEmail, adminEmail],
+    );
+    const demoAccounts = [
+      ["Demo Super Admin", "demo.superadmin@example.com", "0700 222 222", "SUPER_ADMIN"],
+      ["Demo Manager", "demo.manager@example.com", "0700 333 333", "MANAGER"],
+      ["Demo Accountant", "demo.accountant@example.com", "0700 444 444", "ACCOUNTANT"],
+      ["Demo Tenant", "demo.tenant@example.com", "0700 555 555", "TENANT"],
+      ["Demo Caretaker", "demo.caretaker@example.com", "0700 666 666", "CARETAKER"],
+      ["Demo Security", "demo.security@example.com", "0700 777 777", "SECURITY"],
+      ["Demo Contractor", "demo.contractor@example.com", "0700 888 888", "CONTRACTOR"],
+      ["Demo Staff", "demo.staff@example.com", "0700 999 999", "STAFF"],
+    ] as const;
+    const demoPassword = await hashArgon2id("DemoPass123!", {
+      algorithm: Algorithm.Argon2id,
+    });
+    for (const [name, email, phone, role] of demoAccounts) {
+      await connection.execute(
+        `INSERT INTO users(name,email,phone,password_hash,role,organization_id,status)
+         VALUES(?,?,?,?,?,?, 'ACTIVE')
+         ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash),role=VALUES(role),organization_id=VALUES(organization_id),status='ACTIVE'`,
+        [name, email, phone, demoPassword, role, organization.id],
+      );
+      await connection.execute(
+        `INSERT INTO organization_memberships(organization_id,user_id,role,status)
+         SELECT ?,id,?, 'ACTIVE' FROM users WHERE email=?
+         ON DUPLICATE KEY UPDATE role=VALUES(role),status='ACTIVE'`,
+        [organization.id, role, email],
+      );
+    }
+    await connection.execute(
+      "UPDATE mfa_secrets ms JOIN users u ON u.id=ms.user_id SET ms.enabled_at=NULL WHERE u.email LIKE 'demo.%'",
     );
     const [[owner]] = (await connection.query(
       "SELECT id FROM users WHERE email=?",
@@ -81,6 +128,12 @@ async function main() {
         "SELECT id FROM tenants WHERE tenant_number=?",
         [tenantNumber],
       )) as unknown as [[{ id: number }], unknown];
+      if (index === 0) {
+        await connection.execute(
+          "UPDATE tenants SET user_id=(SELECT id FROM users WHERE email='demo.tenant@example.com') WHERE id=?",
+          [tenant.id],
+        );
+      }
       const unit = units[index];
       await connection.execute(
         "INSERT IGNORE INTO leases(tenant_id,unit_id,start_date,end_date,monthly_rent,status,payment_due_day) VALUES(?,?, '2026-01-01','2026-12-31',?,'ACTIVE',5)",
@@ -138,6 +191,30 @@ async function main() {
     await connection.execute(
       "INSERT IGNORE INTO maintenance_requests(request_number,building_id,title,description,priority,status,estimated_cost) VALUES('MR-DEMO-001',?,'Leaking tap in washroom','Water leak reported by tenant','URGENT','IN_PROGRESS',150000),('MR-DEMO-002',?,'Replace front security light','Light needs replacement','MEDIUM','OPEN',90000)",
       [city.id, muto.id],
+    );
+    await connection.execute(
+      "UPDATE buildings SET organization_id=? WHERE id IN (?,?)",
+      [organization.id, muto.id, city.id],
+    );
+    await connection.execute(
+      "UPDATE units u JOIN buildings b ON b.id=u.building_id SET u.organization_id=? WHERE b.organization_id=?",
+      [organization.id, organization.id],
+    );
+    await connection.execute(
+      "UPDATE tenants SET organization_id=? WHERE tenant_number LIKE 'TEN-DEMO-%'",
+      [organization.id],
+    );
+    await connection.execute(
+      "UPDATE leases l JOIN tenants t ON t.id=l.tenant_id SET l.organization_id=? WHERE t.organization_id=?",
+      [organization.id, organization.id],
+    );
+    await connection.execute(
+      "UPDATE rent_charges rc JOIN leases l ON l.id=rc.lease_id SET rc.organization_id=? WHERE l.organization_id=?",
+      [organization.id, organization.id],
+    );
+    await connection.execute(
+      "UPDATE maintenance_requests m JOIN buildings b ON b.id=m.building_id SET m.organization_id=? WHERE b.organization_id=?",
+      [organization.id, organization.id],
     );
     await connection.execute(
       "INSERT INTO audit_logs(user_id,action,entity_type,description) VALUES(?, 'SEED_COMPLETED','SYSTEM','Demo data provisioned')",

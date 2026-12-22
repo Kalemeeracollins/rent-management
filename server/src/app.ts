@@ -39,7 +39,7 @@ app.get("/api/health", async (_req, res) => {
     });
   }
 });
-app.use("/api", apiRouter);
 app.use("/api/v1", apiRouter);
+app.use("/api", apiRouter);
 app.use(notFound);
 app.use(errorHandler);

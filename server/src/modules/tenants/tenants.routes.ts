@@ -14,10 +14,14 @@ import {
   tenantPatchSchema,
   tenantSchema,
 } from "../../validators/schemas.js";
+import { tenantAccount, tenantMaintenance, tenantProfile } from "./tenant-portal.js";
 
 export const tenantsRouter = Router();
-const operations = authorize("OWNER", "ADMIN", "STAFF");
-const management = authorize("OWNER", "ADMIN");
+tenantsRouter.get("/me", authorize("TENANT"), tenantProfile);
+tenantsRouter.get("/me/account", authorize("TENANT"), tenantAccount);
+tenantsRouter.post("/me/maintenance", authorize("TENANT"), tenantMaintenance);
+const operations = authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN", "STAFF");
+const management = authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN");
 tenantsRouter.get("/", validate(paginationSchema), listTenants);
 tenantsRouter.post("/", operations, validate(tenantSchema), createTenant);
 tenantsRouter.get("/:id", validate(idSchema), getTenant);

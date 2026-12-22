@@ -4,7 +4,12 @@ const id = z.coerce.number().int().positive();
 const money = z.coerce.number().positive().finite();
 const date = z.string().date();
 export const loginSchema = z.object({
-  body: z.object({ email: z.string().email(), password: z.string().min(8) }),
+  body: z.object({ email: z.string().email(), password: z.string().min(8), mfaToken: z.string().regex(/^\d{6}$/).optional() }),
+  query: z.object({}).optional(),
+  params: z.object({}).optional(),
+});
+export const refreshTokenSchema = z.object({
+  body: z.object({ refreshToken: z.string().min(40) }),
   query: z.object({}).optional(),
   params: z.object({}).optional(),
 });
@@ -14,6 +19,9 @@ export const paginationSchema = z.object({
       page: z.coerce.number().int().positive().optional(),
       limit: z.coerce.number().int().min(1).max(100).optional(),
       search: z.string().max(100).optional(),
+      status: z.enum(["ACTIVE", "INACTIVE", "ARCHIVED"]).optional(),
+      occupancy: z.enum(["OCCUPIED", "NOT_OCCUPIED"]).optional(),
+      building_id: id.optional(),
     })
     .passthrough(),
   body: z.object({}).optional(),
@@ -29,6 +37,7 @@ export const tenantSchema = z.object({
     national_id_optional: z.string().max(80).optional(),
     emergency_contact: z.string().max(150).optional(),
     notes: z.string().max(2000).optional(),
+    user_id: z.coerce.number().int().positive().nullable().optional(),
   }),
   query: z.object({}).optional(),
   params: z.object({}).optional(),
@@ -44,6 +53,7 @@ export const tenantPatchSchema = z.object({
       national_id_optional: z.string().max(80).optional(),
       emergency_contact: z.string().max(150).optional(),
       notes: z.string().max(2000).optional(),
+      user_id: z.coerce.number().int().positive().nullable().optional(),
       status: z.enum(["ACTIVE", "INACTIVE", "ARCHIVED"]).optional(),
     })
     .strict(),
@@ -254,7 +264,7 @@ export const userSchema = z.object({
     email: z.string().email(),
     phone: z.string().max(30).optional(),
     password: z.string().min(8),
-    role: z.enum(["OWNER", "ADMIN", "ACCOUNTANT", "STAFF"]),
+    role: z.enum(["MANAGER", "ADMIN", "ACCOUNTANT", "STAFF", "TENANT"]),
   }),
   query: z.object({}).optional(),
   params: z.object({}).optional(),
@@ -264,7 +274,7 @@ export const userPatchSchema = z.object({
     .object({
       name: z.string().trim().min(2).max(120).optional(),
       phone: z.string().max(30).optional(),
-      role: z.enum(["OWNER", "ADMIN", "ACCOUNTANT", "STAFF"]).optional(),
+      role: z.enum(["MANAGER", "ADMIN", "ACCOUNTANT", "STAFF", "TENANT"]).optional(),
       status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED"]).optional(),
       password: z.string().min(8).optional(),
     })
@@ -277,7 +287,7 @@ export const usersListSchema = z.object({
     page: z.coerce.number().int().positive().optional(),
     limit: z.coerce.number().int().min(1).max(100).optional(),
     search: z.string().trim().max(100).optional(),
-    role: z.enum(["OWNER", "ADMIN", "ACCOUNTANT", "STAFF"]).optional(),
+    role: z.enum(["MANAGER", "ADMIN", "ACCOUNTANT", "STAFF", "TENANT"]).optional(),
     status: z.enum(["ACTIVE", "INACTIVE", "SUSPENDED"]).optional(),
     sort: z.enum(["name", "email", "role", "created_at", "last_login"]).optional(),
     order: z.enum(["asc", "desc"]).optional(),

@@ -3,9 +3,11 @@ services:
     image: mysql:8.4
     environment:
       MYSQL_DATABASE: building_management
-      MYSQL_ROOT_PASSWORD: localdev
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: muto_app
+      MYSQL_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD}
     ports: ["3306:3306"]
-    volumes: ["mysql_data:/var/lib/mysql", "./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro"]
+    volumes: ["mysql_data:/var/lib/mysql"]
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
@@ -14,11 +16,12 @@ services:
   api:
     build: ./server
     environment:
+      NODE_ENV: production
       DATABASE_HOST: mysql
       DATABASE_NAME: building_management
-      DATABASE_USER: root
-      DATABASE_PASSWORD: localdev
-      JWT_SECRET: change-this-for-deployment
+      DATABASE_USER: muto_app
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET to a unique random value}
     ports: ["4000:4000"]
     depends_on:
       mysql:

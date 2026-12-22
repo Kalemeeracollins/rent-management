@@ -16,7 +16,7 @@ import {
 } from "../../validators/schemas.js";
 
 export const buildingsRouter = Router();
-const management = authorize("OWNER", "ADMIN");
+const management = authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN");
 buildingsRouter.get("/", validate(paginationSchema), listBuildings);
 buildingsRouter.post("/", management, validate(buildingSchema), createBuilding);
 buildingsRouter.get("/:id", validate(idSchema), getBuilding);

@@ -18,7 +18,7 @@ import {
 } from "../../validators/schemas.js";
 
 export const leasesRouter = Router();
-const management = authorize("OWNER", "ADMIN");
+const management = authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN");
 leasesRouter.get("/", listLeases);
 leasesRouter.post("/", management, validate(leaseSchema), createLease);
 leasesRouter.get("/:id", validate(idSchema), getLease);

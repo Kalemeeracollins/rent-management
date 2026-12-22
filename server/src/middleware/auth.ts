@@ -4,12 +4,22 @@ import { env } from "../config/env.js";
 import { AppError } from "../errors/AppError.js";
 import type { Role } from "../types/roles.js";
 
-type Claims = { id: number; name: string; email: string; role: Role };
+type Claims = {
+  id: number;
+  name: string;
+  email: string;
+  role: Role;
+  organizationId: number;
+};
 export const authenticate: RequestHandler = (req, _res, next) => {
   try {
     const value = req.header("authorization");
     if (!value?.startsWith("Bearer ")) throw new AppError(401, "Authentication required");
-    req.user = jwt.verify(value.slice(7), env.jwtSecret) as Claims;
+    const claims = jwt.verify(value.slice(7), env.jwtSecret) as Claims;
+    if (!Number.isInteger(claims.organizationId) || claims.organizationId < 1) {
+      throw new AppError(401, "Organization context is missing");
+    }
+    req.user = claims;
     next();
   } catch (error) { next(error instanceof AppError ? error : new AppError(401, "Invalid or expired token")); }
 };

@@ -9,20 +9,20 @@ export async function listUsers(filters: {
   order?: string;
   page: number;
   limit: number;
-}) {
-  const conditions = ["1=1"];
-  const values: Array<string | number> = [];
+}, organizationId: number) {
+  const conditions = ["u.organization_id=?"];
+  const values: Array<string | number> = [organizationId];
   if (filters.search) {
     conditions.push("(name LIKE ? OR email LIKE ? OR phone LIKE ?)");
     const value = `%${filters.search}%`;
     values.push(value, value, value);
   }
   if (filters.role) {
-    conditions.push("role=?");
+    conditions.push("u.role=?");
     values.push(filters.role);
   }
   if (filters.status) {
-    conditions.push("status=?");
+    conditions.push("u.status=?");
     values.push(filters.status);
   }
   const sort = ["name", "email", "role", "created_at", "last_login"].includes(
@@ -32,21 +32,22 @@ export async function listUsers(filters: {
     : "name";
   const order = filters.order === "desc" ? "DESC" : "ASC";
   const [[count]] = (await pool.execute(
-    `SELECT COUNT(*) AS total FROM users WHERE ${conditions.join(" AND ")}`,
+    `SELECT COUNT(*) AS total FROM users u WHERE ${conditions.join(" AND ")}`,
     values,
   )) as unknown as [[{ total: number }], unknown];
   const [rows] = await pool.execute(
-    `SELECT id,name,email,phone,role,status,last_login,created_at FROM users WHERE ${conditions.join(" AND ")} ORDER BY ${sort} ${order} LIMIT ? OFFSET ?`,
+    `SELECT u.id,u.name,u.email,u.phone,u.role,u.status,u.last_login,u.created_at FROM users u WHERE ${conditions.join(" AND ")} ORDER BY u.${sort} ${order} LIMIT ? OFFSET ?`,
     [...values, filters.limit, (filters.page - 1) * filters.limit],
   );
   return { rows, total: Number(count.total) };
 }
 
-export async function insertUser(input: CreateUserInput, passwordHash: string) {
+export async function insertUser(input: CreateUserInput, passwordHash: string, organizationId: number) {
   const [result] = await pool.execute(
-    "INSERT INTO users(name,email,phone,password_hash,role,status) VALUES(?,?,?,?,?,'ACTIVE')",
+    "INSERT INTO users(name,organization_id,email,phone,password_hash,role,status) VALUES(?,?,?,?,?,?,'ACTIVE')",
     [
       input.name,
+      organizationId,
       input.email.toLowerCase(),
       input.phone ?? null,
       passwordHash,
@@ -59,7 +60,8 @@ export async function insertUser(input: CreateUserInput, passwordHash: string) {
 export async function updateUser(
   id: number,
   input: UpdateUserInput,
-  passwordHash?: string,
+  passwordHash: string | undefined,
+  organizationId: number,
 ) {
   const fields: string[] = [];
   const values: Array<string | number | null> = [];
@@ -72,8 +74,9 @@ export async function updateUser(
     fields.push("password_hash=?");
     values.push(passwordHash);
   }
-  await pool.execute(`UPDATE users SET ${fields.join(",")} WHERE id=?`, [
+  await pool.execute(`UPDATE users SET ${fields.join(",")} WHERE id=? AND organization_id=?`, [
     ...values,
     id,
+    organizationId,
   ]);
 }

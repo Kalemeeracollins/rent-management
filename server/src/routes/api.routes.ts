@@ -19,32 +19,39 @@ import {
 } from "../controllers/api.controller.js";
 import { validate } from "../middleware/validate.js";
 import { listFilterSchema, paginationSchema } from "../validators/schemas.js";
+import { organizationsRouter } from "../modules/organizations/organizations.routes.js";
+import { advancedRouter } from "../modules/advanced/advanced.routes.js";
+import { paymentWebhooksRouter } from "../modules/payments/payment-webhooks.routes.js";
 
 export const apiRouter = Router();
 apiRouter.use("/auth", authRouter);
+apiRouter.use("/webhooks/payments", paymentWebhooksRouter);
 apiRouter.use(authenticate);
+apiRouter.use("/advanced", advancedRouter);
+apiRouter.use("/organizations", organizationsRouter);
 apiRouter.use("/users", usersRouter);
-apiRouter.get("/dashboard", dashboard);
-apiRouter.get("/dashboard/summary", dashboard);
-apiRouter.get("/dashboard/rent", dashboard);
-apiRouter.get("/dashboard/occupancy", dashboard);
-apiRouter.get("/dashboard/recent-payments", dashboard);
-apiRouter.get("/dashboard/arrears", dashboard);
+const portfolioRoles = authorize("SUPER_ADMIN", "OWNER", "MANAGER");
+apiRouter.get("/dashboard", portfolioRoles, dashboard);
+apiRouter.get("/dashboard/summary", portfolioRoles, dashboard);
+apiRouter.get("/dashboard/rent", portfolioRoles, dashboard);
+apiRouter.get("/dashboard/occupancy", portfolioRoles, dashboard);
+apiRouter.get("/dashboard/recent-payments", portfolioRoles, dashboard);
+apiRouter.get("/dashboard/arrears", portfolioRoles, dashboard);
 apiRouter.use("/tenants", tenantsRouter);
 apiRouter.use("/buildings", buildingsRouter);
 apiRouter.use("/floors", floorsRouter);
 apiRouter.use("/units", unitsRouter);
 apiRouter.use("/leases", leasesRouter);
 apiRouter.use("/payments", paymentsRouter);
-apiRouter.get("/arrears", arrears);
-apiRouter.get("/arrears/:tenantId", arrears);
+apiRouter.get("/arrears", portfolioRoles, arrears);
+apiRouter.get("/arrears/:tenantId", portfolioRoles, arrears);
 apiRouter.use("/maintenance", maintenanceRouter);
-apiRouter.get("/audit-logs", authorize("OWNER", "ADMIN"), auditLogs);
-apiRouter.get("/reports/rent", report);
-apiRouter.get("/reports/payments", report);
-apiRouter.get("/reports/occupancy", report);
-apiRouter.get("/reports/arrears", arrears);
-apiRouter.get("/reports/tenants", validate(paginationSchema), listTenants);
+apiRouter.get("/audit-logs", authorize("SUPER_ADMIN", "OWNER", "MANAGER"), auditLogs);
+apiRouter.get("/reports/rent", portfolioRoles, report);
+apiRouter.get("/reports/payments", portfolioRoles, report);
+apiRouter.get("/reports/occupancy", portfolioRoles, report);
+apiRouter.get("/reports/arrears", portfolioRoles, arrears);
+apiRouter.get("/reports/tenants", portfolioRoles, validate(paginationSchema), listTenants);
 apiRouter.get(
   "/reports/maintenance",
   validate(listFilterSchema),

@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
-import bcrypt from "bcryptjs";
+import { hash as hashArgon2id, Algorithm } from "@node-rs/argon2";
 import { pool } from "../database/pool.js";
 import { AppError } from "../errors/AppError.js";
 import { ok } from "../utils/response.js";
@@ -45,25 +45,33 @@ export const logoutController = asyncHandler(async (req, res) => {
   );
   ok(res, null, "Logged out successfully");
 });
-export const listUsers = asyncHandler(async (_req, res) => {
+export const listUsers = asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
-    "SELECT id,name,email,phone,role,status,last_login,created_at FROM users ORDER BY name",
+    "SELECT u.id,u.name,u.email,u.phone,m.role,u.status,u.last_login,u.created_at FROM users u INNER JOIN organization_memberships m ON m.user_id=u.id AND m.organization_id=? AND m.status='ACTIVE' ORDER BY u.name",
+    [req.user!.organizationId],
   );
   ok(res, rows, "Users retrieved");
 });
 export const createUser = asyncHandler(async (req, res) => {
-  const hash = await bcrypt.hash(req.body.password, 12);
+  const hash = await hashArgon2id(req.body.password, {
+    algorithm: Algorithm.Argon2id,
+  });
   const [result] = await pool.execute(
-    "INSERT INTO users(name,email,phone,password_hash,role,status) VALUES(?,?,?,?,?,'ACTIVE')",
+    "INSERT INTO users(name,email,phone,password_hash,role,status,organization_id) VALUES(?,?,?,?,?,'ACTIVE',?)",
     [
       req.body.name,
       req.body.email.toLowerCase(),
       req.body.phone ?? null,
       hash,
       req.body.role,
+      req.user!.organizationId,
     ],
   );
   const id = insertId(result);
+  await pool.execute(
+    "INSERT INTO organization_memberships(organization_id,user_id,role,status) VALUES(?,?,?,'ACTIVE')",
+    [req.user!.organizationId, id, req.body.role],
+  );
   await audit(
     req.user?.id,
     "CREATE_USER",
@@ -87,10 +95,15 @@ export const updateUser = asyncHandler(async (req, res) => {
     }
   if (req.body.password) {
     fields.push("password_hash=?");
-    values.push(await bcrypt.hash(req.body.password, 12));
+    values.push(
+      await hashArgon2id(req.body.password, {
+        algorithm: Algorithm.Argon2id,
+      }),
+    );
   }
   if (!fields.length) throw new AppError(400, "No fields to update");
-  await pool.execute(`UPDATE users SET ${fields.join(",")} WHERE id=?`, [
+  await pool.execute(`UPDATE users u INNER JOIN organization_memberships m ON m.user_id=u.id AND m.organization_id=? AND m.status='ACTIVE' SET ${fields.map((field) => `u.${field}`).join(",")} WHERE u.id=?`, [
+    req.user!.organizationId,
     ...values,
     id,
   ]);
@@ -110,13 +123,43 @@ export const listTenants = asyncHandler(async (req, res) => {
     req.query as { page?: string; limit?: string },
   );
   const search = `%${String(req.query.search ?? "")}%`;
+  const organizationId = req.user!.organizationId;
+  const filters = ["t.organization_id=?"];
+  const filterValues: Array<string | number> = [organizationId];
+  if (req.query.status) {
+    filters.push("t.status=?");
+    filterValues.push(String(req.query.status));
+  }
+  if (req.query.building_id) {
+    filters.push(`EXISTS (
+      SELECT 1 FROM leases lb
+      JOIN units ub ON ub.id=lb.unit_id AND ub.organization_id=t.organization_id
+      WHERE lb.tenant_id=t.id AND lb.organization_id=t.organization_id
+        AND lb.status='ACTIVE' AND ub.building_id=?
+    )`);
+    filterValues.push(Number(req.query.building_id));
+  }
+  if (req.query.occupancy === "OCCUPIED") filters.push("EXISTS (SELECT 1 FROM leases lo WHERE lo.tenant_id=t.id AND lo.organization_id=t.organization_id AND lo.status='ACTIVE')");
+  if (req.query.occupancy === "NOT_OCCUPIED") filters.push("NOT EXISTS (SELECT 1 FROM leases lo WHERE lo.tenant_id=t.id AND lo.organization_id=t.organization_id AND lo.status='ACTIVE')");
+  filters.push("(t.full_name LIKE ? OR t.business_name LIKE ? OR t.phone LIKE ? OR t.email LIKE ? OR t.tenant_number LIKE ?)");
+  filterValues.push(search, search, search, search, search);
+  const where = filters.join(" AND ");
   const [[count]] = (await pool.execute(
-    "SELECT COUNT(*) AS total FROM tenants WHERE full_name LIKE ? OR business_name LIKE ? OR phone LIKE ?",
-    [search, search, search],
+    `SELECT COUNT(*) AS total FROM tenants t WHERE ${where}`,
+    filterValues,
   )) as unknown as [[{ total: number }], unknown];
   const [rows] = await pool.execute(
-    "SELECT t.id,t.tenant_number,t.full_name,t.business_name,t.phone,t.email,t.status,l.id AS lease_id,u.id AS unit_id,u.unit_number,b.name AS building,COALESCE(l.monthly_rent,0) AS monthly_rent,COALESCE((SELECT SUM(amount) FROM payments p WHERE p.tenant_id=t.id),0) AS amount_paid FROM tenants t LEFT JOIN leases l ON l.tenant_id=t.id AND l.status='ACTIVE' LEFT JOIN units u ON u.id=l.unit_id LEFT JOIN buildings b ON b.id=u.building_id WHERE t.full_name LIKE ? OR t.business_name LIKE ? OR t.phone LIKE ? ORDER BY t.created_at DESC LIMIT ? OFFSET ?",
-    [search, search, search, limit, offset],
+    `SELECT t.id,t.tenant_number,t.full_name,t.business_name,t.phone,t.email,t.address,t.national_id_optional,t.emergency_contact,t.notes,t.user_id,t.status,
+      CASE WHEN l.id IS NULL THEN 'NOT_OCCUPIED' ELSE 'OCCUPIED' END AS occupancy,
+      l.id AS lease_id,u.id AS unit_id,u.unit_number,b.id AS building_id,b.name AS building,COALESCE(l.monthly_rent,0) AS monthly_rent,
+      COALESCE((SELECT SUM(amount) FROM payments p WHERE p.tenant_id=t.id AND p.organization_id=?),0) AS amount_paid,
+      (SELECT email FROM users tu WHERE tu.id=t.user_id) AS user_email
+      FROM tenants t
+      LEFT JOIN leases l ON l.id=(SELECT l2.id FROM leases l2 WHERE l2.tenant_id=t.id AND l2.organization_id=t.organization_id AND l2.status='ACTIVE' ORDER BY l2.start_date DESC,l2.id DESC LIMIT 1)
+      LEFT JOIN units u ON u.id=l.unit_id AND u.organization_id=t.organization_id
+      LEFT JOIN buildings b ON b.id=u.building_id AND b.organization_id=t.organization_id
+      WHERE ${where} ORDER BY t.created_at DESC LIMIT ? OFFSET ?`,
+    [organizationId, ...filterValues, limit, offset],
   );
   ok(
     res,
@@ -127,30 +170,44 @@ export const listTenants = asyncHandler(async (req, res) => {
 });
 export const getTenant = asyncHandler(async (req, res) => {
   const id = resourceId(req);
-  const [[tenant]] = (await pool.execute("SELECT * FROM tenants WHERE id=?", [
-    id,
+  const [[tenant]] = (await pool.execute("SELECT * FROM tenants WHERE id=? AND organization_id=?", [
+    id, req.user!.organizationId,
   ])) as unknown as [[Record<string, unknown>], unknown];
   if (!tenant) throw new AppError(404, "Tenant not found");
   const [leases] = await pool.execute(
-    "SELECT l.*,u.unit_number,b.name AS building FROM leases l JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.tenant_id=? ORDER BY l.start_date DESC",
-    [id],
+    "SELECT l.*,u.unit_number,b.name AS building FROM leases l JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.tenant_id=? AND l.organization_id=? ORDER BY l.start_date DESC",
+    [id, req.user!.organizationId],
   );
   const [payments] = await pool.execute(
-    "SELECT id,receipt_number,amount,payment_date,payment_method,period_from,period_to FROM payments WHERE tenant_id=? ORDER BY payment_date DESC",
-    [id],
+    "SELECT id,receipt_number,amount,payment_date,payment_method,period_from,period_to FROM payments WHERE tenant_id=? AND organization_id=? ORDER BY payment_date DESC",
+    [id, req.user!.organizationId],
   );
   const [maintenance] = await pool.execute(
-    "SELECT id,request_number,title,status,priority,created_at FROM maintenance_requests WHERE tenant_id=? ORDER BY created_at DESC",
-    [id],
+    "SELECT id,request_number,title,status,priority,created_at FROM maintenance_requests WHERE tenant_id=? AND organization_id=? ORDER BY created_at DESC",
+    [id, req.user!.organizationId],
   );
   ok(res, { ...tenant, leases, payments, maintenance });
 });
 export const createTenant = asyncHandler(async (req, res) => {
   const number = `TEN-${Date.now()}`;
+  if (req.body.user_id !== undefined && req.body.user_id !== null) {
+    const [[user]] = (await pool.execute(
+      "SELECT id FROM users WHERE id=? AND organization_id=? AND role='TENANT' AND status='ACTIVE'",
+      [req.body.user_id, req.user!.organizationId],
+    )) as unknown as [[{ id: number } | undefined], unknown];
+    if (!user) throw new AppError(422, "The selected user must be an active tenant user in this organization");
+    const [[linked]] = (await pool.execute(
+      "SELECT id FROM tenants WHERE user_id=? AND organization_id=? LIMIT 1",
+      [req.body.user_id, req.user!.organizationId],
+    )) as unknown as [[{ id: number } | undefined], unknown];
+    if (linked) throw new AppError(409, "This user is already linked to a tenant");
+  }
   const [result] = await pool.execute(
-    "INSERT INTO tenants (tenant_number,full_name,business_name,phone,email,address,national_id_optional,emergency_contact,notes,status) VALUES (?,?,?,?,?,?,?,?,?,'ACTIVE')",
+    "INSERT INTO tenants (tenant_number,organization_id,user_id,full_name,business_name,phone,email,address,national_id_optional,emergency_contact,notes,status) VALUES (?,?,?, ?,?,?,?,?,?,?,?,'ACTIVE')",
     [
       number,
+      req.user!.organizationId,
+      req.body.user_id ?? null,
       req.body.full_name,
       req.body.business_name ?? null,
       req.body.phone,
@@ -174,6 +231,11 @@ export const createTenant = asyncHandler(async (req, res) => {
 });
 export const updateTenant = asyncHandler(async (req, res) => {
   const id = resourceId(req);
+  const [[existing]] = (await pool.execute(
+    "SELECT id FROM tenants WHERE id=? AND organization_id=?",
+    [id, req.user!.organizationId],
+  )) as unknown as [[{ id: number } | undefined], unknown];
+  if (!existing) throw new AppError(404, "Tenant not found");
   const fields = [
     "full_name",
     "business_name",
@@ -184,15 +246,28 @@ export const updateTenant = asyncHandler(async (req, res) => {
     "emergency_contact",
     "notes",
     "status",
+    "user_id",
   ] as const;
   const supplied = fields.filter((field) => req.body[field] !== undefined);
   if (!supplied.length) throw new AppError(400, "No fields to update");
   const values = supplied.map(
     (field) => req.body[field] as string | number | null,
   );
+  if (req.body.user_id !== undefined && req.body.user_id !== null) {
+    const [[user]] = (await pool.execute(
+      "SELECT id FROM users WHERE id=? AND organization_id=? AND role='TENANT' AND status='ACTIVE'",
+      [req.body.user_id, req.user!.organizationId],
+    )) as unknown as [[{ id: number } | undefined], unknown];
+    if (!user) throw new AppError(422, "The selected user must be an active tenant user in this organization");
+    const [[linked]] = (await pool.execute(
+      "SELECT id FROM tenants WHERE user_id=? AND organization_id=? AND id<>? LIMIT 1",
+      [req.body.user_id, req.user!.organizationId, id],
+    )) as unknown as [[{ id: number } | undefined], unknown];
+    if (linked) throw new AppError(409, "This user is already linked to another tenant");
+  }
   await pool.execute(
-    `UPDATE tenants SET ${supplied.map((field) => `${field}=?`).join(",")} WHERE id=?`,
-    [...values, id],
+    `UPDATE tenants SET ${supplied.map((field) => `${field}=?`).join(",")} WHERE id=? AND organization_id=?`,
+    [...values, id, req.user!.organizationId],
   );
   await audit(
     req.user?.id,
@@ -206,7 +281,7 @@ export const updateTenant = asyncHandler(async (req, res) => {
 });
 export const archiveTenant = asyncHandler(async (req, res) => {
   const id = resourceId(req);
-  await pool.execute("UPDATE tenants SET status='ARCHIVED' WHERE id=?", [id]);
+  await pool.execute("UPDATE tenants SET status='ARCHIVED' WHERE id=? AND organization_id=?", [id, req.user!.organizationId]);
   await audit(
     req.user?.id,
     "ARCHIVE_TENANT",
@@ -224,12 +299,12 @@ export const listBuildings = asyncHandler(async (req, res) => {
   );
   const search = `%${String(req.query.search ?? "")}%`;
   const [[count]] = (await pool.execute(
-    "SELECT COUNT(*) AS total FROM buildings WHERE name LIKE ? OR location LIKE ?",
-    [search, search],
+    "SELECT COUNT(*) AS total FROM buildings WHERE organization_id=? AND (name LIKE ? OR location LIKE ?)",
+    [req.user!.organizationId, search, search],
   )) as unknown as [[{ total: number }], unknown];
   const [rows] = await pool.execute(
-    "SELECT b.id,b.name,b.location,b.description,b.status,COUNT(u.id) AS total_units,COALESCE(SUM(u.status='OCCUPIED'),0) AS occupied_units,COALESCE(SUM(u.monthly_rent),0) AS expected_monthly_rent FROM buildings b LEFT JOIN units u ON u.building_id=b.id WHERE b.name LIKE ? OR b.location LIKE ? GROUP BY b.id ORDER BY b.name LIMIT ? OFFSET ?",
-    [search, search, limit, offset],
+    "SELECT b.id,b.name,b.location,b.description,b.status,COUNT(u.id) AS total_units,COALESCE(SUM(u.status='OCCUPIED'),0) AS occupied_units,COALESCE(SUM(u.monthly_rent),0) AS expected_monthly_rent FROM buildings b LEFT JOIN units u ON u.building_id=b.id WHERE b.organization_id=? AND b.name LIKE ? OR b.organization_id=? AND b.location LIKE ? GROUP BY b.id ORDER BY b.name LIMIT ? OFFSET ?",
+    [req.user!.organizationId, search, req.user!.organizationId, search, limit, offset],
   );
   ok(
     res,
@@ -241,24 +316,24 @@ export const listBuildings = asyncHandler(async (req, res) => {
 export const getBuilding = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   const [[building]] = (await pool.execute(
-    "SELECT * FROM buildings WHERE id=?",
-    [id],
+    "SELECT * FROM buildings WHERE id=? AND organization_id=?",
+    [id, req.user!.organizationId],
   )) as unknown as [[Record<string, unknown>], unknown];
   if (!building) throw new AppError(404, "Building not found");
   const [floors] = await pool.execute(
-    "SELECT * FROM floors WHERE building_id=? ORDER BY floor_number",
-    [id],
+    "SELECT * FROM floors WHERE building_id=? AND organization_id=? ORDER BY floor_number",
+    [id, req.user!.organizationId],
   );
   const [units] = await pool.execute(
-    "SELECT * FROM units WHERE building_id=? ORDER BY unit_number",
-    [id],
+    "SELECT * FROM units WHERE building_id=? AND organization_id=? ORDER BY unit_number",
+    [id, req.user!.organizationId],
   );
   ok(res, { ...building, floors, units });
 });
 export const createBuilding = asyncHandler(async (req, res) => {
   const [result] = await pool.execute(
-    "INSERT INTO buildings(name,location,description,status) VALUES (?,?,?,'ACTIVE')",
-    [req.body.name, req.body.location, req.body.description ?? null],
+    "INSERT INTO buildings(organization_id,name,location,description,status) VALUES (?,?,?,?,'ACTIVE')",
+    [req.user!.organizationId, req.body.name, req.body.location, req.body.description ?? null],
   );
   const id = insertId(result);
   await audit(
@@ -274,12 +349,13 @@ export const createBuilding = asyncHandler(async (req, res) => {
 export const updateBuilding = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   await pool.execute(
-    "UPDATE buildings SET name=COALESCE(?,name),location=COALESCE(?,location),description=COALESCE(?,description) WHERE id=?",
+    "UPDATE buildings SET name=COALESCE(?,name),location=COALESCE(?,location),description=COALESCE(?,description) WHERE id=? AND organization_id=?",
     [
       req.body.name ?? null,
       req.body.location ?? null,
       req.body.description ?? null,
       id,
+      req.user!.organizationId,
     ],
   );
   await audit(
@@ -295,12 +371,12 @@ export const updateBuilding = asyncHandler(async (req, res) => {
 export const archiveBuilding = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   const [[units]] = (await pool.execute(
-    "SELECT COUNT(*) AS count FROM units WHERE building_id=? AND status='OCCUPIED'",
-    [id],
+    "SELECT COUNT(*) AS count FROM units WHERE building_id=? AND organization_id=? AND status='OCCUPIED'",
+    [id, req.user!.organizationId],
   )) as unknown as [[{ count: number }], unknown];
   if (Number(units.count))
     throw new AppError(409, "Occupied buildings cannot be archived");
-  await pool.execute("UPDATE buildings SET status='ARCHIVED' WHERE id=?", [id]);
+  await pool.execute("UPDATE buildings SET status='ARCHIVED' WHERE id=? AND organization_id=?", [id, req.user!.organizationId]);
   ok(res, { id }, "Building archived successfully");
 });
 
@@ -309,28 +385,29 @@ export const listFloors = asyncHandler(async (req, res) => {
     ? Number(req.query.building_id)
     : null;
   const [rows] = await pool.query(
-    "SELECT f.*,b.name AS building,COUNT(u.id) AS unit_count FROM floors f JOIN buildings b ON b.id=f.building_id LEFT JOIN units u ON u.floor_id=f.id WHERE (? IS NULL OR f.building_id=?) GROUP BY f.id ORDER BY b.name,f.floor_number",
-    [buildingId, buildingId],
+    "SELECT f.*,b.name AS building,COUNT(u.id) AS unit_count FROM floors f JOIN buildings b ON b.id=f.building_id AND b.organization_id=? LEFT JOIN units u ON u.floor_id=f.id AND u.organization_id=? WHERE f.organization_id=? AND (? IS NULL OR f.building_id=?) GROUP BY f.id ORDER BY b.name,f.floor_number",
+    [req.user!.organizationId, req.user!.organizationId, req.user!.organizationId, buildingId, buildingId],
   );
   ok(res, rows, "Floors retrieved");
 });
 export const getFloor = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   const [[floor]] = (await pool.execute(
-    "SELECT f.*,b.name AS building FROM floors f JOIN buildings b ON b.id=f.building_id WHERE f.id=?",
-    [id],
+    "SELECT f.*,b.name AS building FROM floors f JOIN buildings b ON b.id=f.building_id WHERE f.id=? AND f.organization_id=?",
+    [id, req.user!.organizationId],
   )) as unknown as [[Record<string, unknown>], unknown];
   if (!floor) throw new AppError(404, "Floor not found");
   const [units] = await pool.execute(
-    "SELECT * FROM units WHERE floor_id=? ORDER BY unit_number",
-    [id],
+    "SELECT * FROM units WHERE floor_id=? AND organization_id=? ORDER BY unit_number",
+    [id, req.user!.organizationId],
   );
   ok(res, { ...floor, units });
 });
 export const createFloor = asyncHandler(async (req, res) => {
   const [result] = await pool.execute(
-    "INSERT INTO floors(building_id,name,floor_number,description) VALUES(?,?,?,?)",
+    "INSERT INTO floors(organization_id,building_id,name,floor_number,description) VALUES(?,?,?,?,?)",
     [
+      req.user!.organizationId,
       req.body.building_id,
       req.body.name,
       req.body.floor_number,
@@ -351,12 +428,13 @@ export const createFloor = asyncHandler(async (req, res) => {
 export const updateFloor = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   await pool.execute(
-    "UPDATE floors SET name=COALESCE(?,name),floor_number=COALESCE(?,floor_number),description=COALESCE(?,description) WHERE id=?",
+    "UPDATE floors SET name=COALESCE(?,name),floor_number=COALESCE(?,floor_number),description=COALESCE(?,description) WHERE id=? AND organization_id=?",
     [
       req.body.name ?? null,
       req.body.floor_number ?? null,
       req.body.description ?? null,
       id,
+      req.user!.organizationId,
     ],
   );
   await audit(
@@ -372,12 +450,12 @@ export const updateFloor = asyncHandler(async (req, res) => {
 export const deleteFloor = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   const [[units]] = (await pool.execute(
-    "SELECT COUNT(*) AS count FROM units WHERE floor_id=?",
-    [id],
+    "SELECT COUNT(*) AS count FROM units WHERE floor_id=? AND organization_id=?",
+    [id, req.user!.organizationId],
   )) as unknown as [[{ count: number }], unknown];
   if (Number(units.count))
     throw new AppError(409, "Floor with units cannot be deleted");
-  await pool.execute("DELETE FROM floors WHERE id=?", [id]);
+  await pool.execute("DELETE FROM floors WHERE id=? AND organization_id=?", [id, req.user!.organizationId]);
   ok(res, { id }, "Floor deleted successfully");
 });
 
@@ -454,23 +532,24 @@ export const deleteUnit = asyncHandler(async (req, res) => {
   await pool.execute("DELETE FROM units WHERE id=?", [id]);
   ok(res, { id }, "Unit deleted successfully");
 });
-export const listLeases = asyncHandler(async (_req, res) => {
+export const listLeases = asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
-    "SELECT l.*,t.full_name AS tenant,u.unit_number,b.name AS building FROM leases l JOIN tenants t ON t.id=l.tenant_id JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id ORDER BY l.end_date",
+    "SELECT l.*,t.full_name AS tenant,u.unit_number,b.name AS building FROM leases l JOIN tenants t ON t.id=l.tenant_id JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.organization_id=? ORDER BY l.end_date",
+    [req.user!.organizationId],
   );
   ok(res, rows);
 });
 export const getLease = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   const [[lease]] = (await pool.execute(
-    "SELECT l.*,t.full_name AS tenant,u.unit_number,b.name AS building FROM leases l JOIN tenants t ON t.id=l.tenant_id JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.id=?",
-    [id],
+    "SELECT l.*,t.full_name AS tenant,u.unit_number,b.name AS building FROM leases l JOIN tenants t ON t.id=l.tenant_id JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.id=? AND l.organization_id=?",
+    [id, req.user!.organizationId],
   )) as unknown as [[Record<string, unknown>], unknown];
   if (!lease) throw new AppError(404, "Lease not found");
   ok(res, lease);
 });
 export const createLease = asyncHandler(async (req, res) => {
-  const result = await createLeaseTransaction(req.body, req.user!.id, req.ip);
+  const result = await createLeaseTransaction(req.body, req.user!.id, req.user!.organizationId, req.ip);
   ok(res, result, "Lease created successfully");
 });
 export const updateLease = asyncHandler(async (req, res) => {
@@ -490,13 +569,13 @@ export const updateLease = asyncHandler(async (req, res) => {
     (field) => req.body[field] as string | number | null,
   );
   await pool.execute(
-    `UPDATE leases SET ${supplied.map((field) => `${field}=?`).join(",")} WHERE id=?`,
-    [...values, id],
+    `UPDATE leases SET ${supplied.map((field) => `${field}=?`).join(",")} WHERE id=? AND organization_id=?`,
+    [...values, id, req.user!.organizationId],
   );
   if (req.body.status === "TERMINATED" || req.body.status === "EXPIRED")
     await pool.execute(
-      "UPDATE units u JOIN leases l ON l.unit_id=u.id SET u.status='VACANT' WHERE l.id=? AND NOT EXISTS (SELECT 1 FROM leases other WHERE other.unit_id=u.id AND other.id<>l.id AND other.status='ACTIVE')",
-      [id],
+      "UPDATE units u JOIN leases l ON l.unit_id=u.id AND l.organization_id=? SET u.status='VACANT' WHERE l.id=? AND NOT EXISTS (SELECT 1 FROM leases other WHERE other.unit_id=u.id AND other.id<>l.id AND other.organization_id=? AND other.status='ACTIVE')",
+      [req.user!.organizationId, id, req.user!.organizationId],
     );
   await audit(
     req.user?.id,
@@ -510,7 +589,7 @@ export const updateLease = asyncHandler(async (req, res) => {
 });
 export const deleteLease = asyncHandler(async (req, res) => {
   const id = resourceId(req);
-  await pool.execute("UPDATE leases SET status='TERMINATED' WHERE id=?", [id]);
+  await pool.execute("UPDATE leases SET status='TERMINATED' WHERE id=? AND organization_id=?", [id, req.user!.organizationId]);
   ok(res, { id }, "Lease terminated successfully");
 });
 export const renewLease = asyncHandler(async (req, res) => {
@@ -518,31 +597,31 @@ export const renewLease = asyncHandler(async (req, res) => {
   const endDate = String(req.body.end_date);
   if (!endDate) throw new AppError(400, "New end date is required");
   const [[current]] = (await pool.execute(
-    "SELECT tenant_id,unit_id,monthly_rent FROM leases WHERE id=?",
-    [id],
+    "SELECT tenant_id,unit_id,monthly_rent FROM leases WHERE id=? AND organization_id=?",
+    [id, req.user!.organizationId],
   )) as unknown as [
     [{ tenant_id: number; unit_id: number; monthly_rent: number }],
     unknown,
   ];
   if (!current) throw new AppError(404, "Lease not found");
   const [result] = await pool.execute(
-    "INSERT INTO leases(tenant_id,unit_id,start_date,end_date,monthly_rent,security_deposit,payment_due_day,status,notes) SELECT tenant_id,unit_id,end_date,?,?,security_deposit,payment_due_day,'ACTIVE',notes FROM leases WHERE id=?",
-    [endDate, req.body.monthly_rent ?? current.monthly_rent, id],
+    "INSERT INTO leases(organization_id,tenant_id,unit_id,start_date,end_date,monthly_rent,security_deposit,payment_due_day,status,notes) SELECT organization_id,tenant_id,unit_id,end_date,?,?,security_deposit,payment_due_day,'ACTIVE',notes FROM leases WHERE id=? AND organization_id=?",
+    [endDate, req.body.monthly_rent ?? current.monthly_rent, id, req.user!.organizationId],
   );
-  await pool.execute("UPDATE leases SET status='TERMINATED' WHERE id=?", [id]);
+  await pool.execute("UPDATE leases SET status='TERMINATED' WHERE id=? AND organization_id=?", [id, req.user!.organizationId]);
   ok(res, { id: insertId(result) }, "Lease renewed successfully");
 });
 export const terminateLease = asyncHandler(async (req, res) => {
   const id = resourceId(req);
-  const result = await terminateLeaseTransaction(id, req.user!.id, req.ip);
+  const result = await terminateLeaseTransaction(id, req.user!.id, req.user!.organizationId, req.ip);
   ok(res, result, "Lease terminated successfully");
 });
 export const listPayments = asyncHandler(async (req, res) => {
   const { page, limit, offset } = pagination(
     req.query as { page?: string; limit?: string },
   );
-  const filters: string[] = [];
-  const values: Array<string | number | null> = [];
+  const filters: string[] = ["p.organization_id=?"];
+  const values: Array<string | number | null> = [req.user!.organizationId];
   if (req.query.tenant_id) {
     filters.push("p.tenant_id=?");
     values.push(Number(req.query.tenant_id));
@@ -580,11 +659,12 @@ export const listPayments = asyncHandler(async (req, res) => {
   );
 });
 export const getPayment = asyncHandler(async (req, res) =>
-  ok(res, await getReceipt(resourceId(req)), "Payment retrieved"),
+  ok(res, await getReceipt(resourceId(req), req.user!.organizationId), "Payment retrieved"),
 );
 export const createPayment = asyncHandler(async (req, res) => {
   const data = await recordPayment(
     {
+      organizationId: req.user!.organizationId,
       tenantId: req.body.tenant_id,
       unitId: req.body.unit_id,
       leaseId: req.body.lease_id,
@@ -602,11 +682,11 @@ export const createPayment = asyncHandler(async (req, res) => {
   ok(res, data, "Payment recorded successfully");
 });
 export const paymentReceipt = asyncHandler(async (req, res) =>
-  ok(res, await getReceipt(resourceId(req)), "Receipt retrieved"),
+  ok(res, await getReceipt(resourceId(req), req.user!.organizationId), "Receipt retrieved"),
 );
 export const listMaintenance = asyncHandler(async (req, res) => {
-  const filters: string[] = [];
-  const values: Array<string | number | null> = [];
+  const filters: string[] = ["m.organization_id=?"];
+  const values: Array<string | number | null> = [req.user!.organizationId];
   if (req.query.building_id) {
     filters.push("m.building_id=?");
     values.push(Number(req.query.building_id));
@@ -633,8 +713,8 @@ export const listMaintenance = asyncHandler(async (req, res) => {
 export const getMaintenance = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   const [[item]] = (await pool.execute(
-    "SELECT m.*,b.name AS building,u.unit_number,t.full_name AS tenant,usr.name AS assigned_name FROM maintenance_requests m JOIN buildings b ON b.id=m.building_id LEFT JOIN units u ON u.id=m.unit_id LEFT JOIN tenants t ON t.id=m.tenant_id LEFT JOIN users usr ON usr.id=m.assigned_to WHERE m.id=?",
-    [id],
+    "SELECT m.*,b.name AS building,u.unit_number,t.full_name AS tenant,usr.name AS assigned_name FROM maintenance_requests m JOIN buildings b ON b.id=m.building_id LEFT JOIN units u ON u.id=m.unit_id LEFT JOIN tenants t ON t.id=m.tenant_id LEFT JOIN users usr ON usr.id=m.assigned_to WHERE m.id=? AND m.organization_id=?",
+    [id, req.user!.organizationId],
   )) as unknown as [[Record<string, unknown>], unknown];
   if (!item) throw new AppError(404, "Maintenance request not found");
   ok(res, item);
@@ -642,9 +722,10 @@ export const getMaintenance = asyncHandler(async (req, res) => {
 export const createMaintenance = asyncHandler(async (req, res) => {
   const number = `MR-${Date.now()}`;
   const [result] = await pool.execute(
-    "INSERT INTO maintenance_requests(request_number,building_id,unit_id,tenant_id,title,description,priority,status,assigned_to,estimated_cost) VALUES (?,?,?,?,?,?,?,'OPEN',?,?)",
+    "INSERT INTO maintenance_requests(request_number,organization_id,building_id,unit_id,tenant_id,title,description,priority,status,assigned_to,estimated_cost) VALUES (?,?,?,?,?,?,?,?,'OPEN',?,?)",
     [
       number,
+      req.user!.organizationId,
       req.body.building_id,
       req.body.unit_id ?? null,
       req.body.tenant_id ?? null,
@@ -673,7 +754,7 @@ export const createMaintenance = asyncHandler(async (req, res) => {
 export const updateMaintenance = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   await pool.execute(
-    "UPDATE maintenance_requests SET status=COALESCE(?,status),priority=COALESCE(?,priority),assigned_to=COALESCE(?,assigned_to),actual_cost=COALESCE(?,actual_cost),resolved_at=IF(?='COMPLETED',NOW(),resolved_at) WHERE id=?",
+    "UPDATE maintenance_requests SET status=COALESCE(?,status),priority=COALESCE(?,priority),assigned_to=COALESCE(?,assigned_to),actual_cost=COALESCE(?,actual_cost),resolved_at=IF(?='COMPLETED',NOW(),resolved_at) WHERE id=? AND organization_id=?",
     [
       req.body.status ?? null,
       req.body.priority ?? null,
@@ -681,6 +762,7 @@ export const updateMaintenance = asyncHandler(async (req, res) => {
       req.body.actual_cost ?? null,
       req.body.status ?? null,
       id,
+      req.user!.organizationId,
     ],
   );
   await audit(
@@ -696,8 +778,8 @@ export const updateMaintenance = asyncHandler(async (req, res) => {
 export const deleteMaintenance = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   await pool.execute(
-    "UPDATE maintenance_requests SET status='CANCELLED' WHERE id=?",
-    [id],
+    "UPDATE maintenance_requests SET status='CANCELLED' WHERE id=? AND organization_id=?",
+    [id, req.user!.organizationId],
   );
   await audit(
     req.user?.id,
@@ -709,33 +791,34 @@ export const deleteMaintenance = asyncHandler(async (req, res) => {
   );
   ok(res, { id }, "Maintenance request cancelled successfully");
 });
-export const dashboard = asyncHandler(async (_req, res) => {
+export const dashboard = asyncHandler(async (req, res) => {
+  const organizationId = req.user!.organizationId;
   const [propertyRows] = await pool.query(
-    "SELECT COUNT(DISTINCT building_id) AS total_buildings,COUNT(*) AS total_units,SUM(status='OCCUPIED') AS occupied_units,SUM(status='VACANT') AS vacant_units,COALESCE(SUM(monthly_rent),0) AS expected_monthly_rent FROM units",
+    "SELECT COUNT(DISTINCT building_id) AS total_buildings,COUNT(*) AS total_units,SUM(status='OCCUPIED') AS occupied_units,SUM(status='VACANT') AS vacant_units,COALESCE(SUM(monthly_rent),0) AS expected_monthly_rent FROM units WHERE organization_id=?", [organizationId],
   );
   const [floorRows] = await pool.query(
-    "SELECT COUNT(*) AS total_floors FROM floors",
+    "SELECT COUNT(*) AS total_floors FROM floors WHERE organization_id=?", [organizationId],
   );
   const [rentRows] = await pool.query(
-    "SELECT COALESCE(SUM(amount),0) AS collected_this_month FROM payments WHERE YEAR(payment_date)=YEAR(CURDATE()) AND MONTH(payment_date)=MONTH(CURDATE())",
+    "SELECT COALESCE(SUM(amount),0) AS collected_this_month FROM payments WHERE organization_id=? AND YEAR(payment_date)=YEAR(CURDATE()) AND MONTH(payment_date)=MONTH(CURDATE())", [organizationId],
   );
   const [tenantRows] = await pool.query(
-    "SELECT COUNT(*) AS total_tenants,SUM(status='ACTIVE') AS active_tenants FROM tenants",
+    "SELECT COUNT(*) AS total_tenants,SUM(status='ACTIVE') AS active_tenants FROM tenants WHERE organization_id=?", [organizationId],
   );
   const [maintenanceRows] = await pool.query(
-    "SELECT SUM(status IN ('OPEN','IN_PROGRESS','ON_HOLD')) AS open_requests,SUM(priority='URGENT' AND status<>'COMPLETED') AS urgent_requests,SUM(status='COMPLETED') AS completed_requests,COALESCE(SUM(actual_cost),0) AS maintenance_cost FROM maintenance_requests",
+    "SELECT SUM(status IN ('OPEN','IN_PROGRESS','ON_HOLD')) AS open_requests,SUM(priority='URGENT' AND status<>'COMPLETED') AS urgent_requests,SUM(status='COMPLETED') AS completed_requests,COALESCE(SUM(actual_cost),0) AS maintenance_cost FROM maintenance_requests WHERE organization_id=?", [organizationId],
   );
   const [recentPaymentRows] = await pool.query(
-    "SELECT p.id,p.receipt_number,p.amount,p.payment_date,p.payment_method,t.full_name AS tenant,u.unit_number,b.name AS building FROM payments p JOIN tenants t ON t.id=p.tenant_id LEFT JOIN units u ON u.id=p.unit_id LEFT JOIN buildings b ON b.id=u.building_id ORDER BY p.payment_date DESC LIMIT 5",
+    "SELECT p.id,p.receipt_number,p.amount,p.payment_date,p.payment_method,t.full_name AS tenant,u.unit_number,b.name AS building FROM payments p JOIN tenants t ON t.id=p.tenant_id LEFT JOIN units u ON u.id=p.unit_id LEFT JOIN buildings b ON b.id=u.building_id WHERE p.organization_id=? ORDER BY p.payment_date DESC LIMIT 5", [organizationId],
   );
   const [overdueRows] = await pool.query(
-    "SELECT t.full_name AS tenant,u.unit_number,b.name AS building,SUM(rc.amount_due - rc.amount_paid) AS balance,MAX(DATEDIFF(CURDATE(), rc.due_date)) AS days_overdue FROM rent_charges rc JOIN tenants t ON t.id=rc.tenant_id JOIN units u ON u.id=rc.unit_id JOIN buildings b ON b.id=u.building_id WHERE rc.amount_due > rc.amount_paid GROUP BY t.id,u.id,b.id ORDER BY balance DESC LIMIT 5",
+    "SELECT t.full_name AS tenant,u.unit_number,b.name AS building,SUM(rc.amount_due - rc.amount_paid) AS balance,MAX(DATEDIFF(CURDATE(), rc.due_date)) AS days_overdue FROM rent_charges rc JOIN tenants t ON t.id=rc.tenant_id JOIN units u ON u.id=rc.unit_id JOIN buildings b ON b.id=u.building_id WHERE rc.organization_id=? AND rc.amount_due > rc.amount_paid GROUP BY t.id,u.id,b.id ORDER BY balance DESC LIMIT 5", [organizationId],
   );
   const [leaseRows] = await pool.query(
-    "SELECT t.full_name AS tenant,u.unit_number,b.name AS building,l.end_date,DATEDIFF(l.end_date, CURDATE()) AS days_left FROM leases l JOIN tenants t ON t.id=l.tenant_id JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.status='ACTIVE' AND l.end_date >= CURDATE() ORDER BY l.end_date ASC LIMIT 5",
+    "SELECT t.full_name AS tenant,u.unit_number,b.name AS building,l.end_date,DATEDIFF(l.end_date, CURDATE()) AS days_left FROM leases l JOIN tenants t ON t.id=l.tenant_id JOIN units u ON u.id=l.unit_id JOIN buildings b ON b.id=u.building_id WHERE l.organization_id=? AND l.status='ACTIVE' AND l.end_date >= CURDATE() ORDER BY l.end_date ASC LIMIT 5", [organizationId],
   );
   const [activityRows] = await pool.query(
-    "SELECT a.action,a.entity_type,a.description,a.created_at,u.name AS user_name FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC LIMIT 6",
+    "SELECT a.action,a.entity_type,a.description,a.created_at,u.name AS user_name FROM audit_logs a INNER JOIN users u ON u.id=a.user_id AND u.organization_id=? ORDER BY a.created_at DESC LIMIT 6", [organizationId],
   );
   const property = (propertyRows as Array<Record<string, unknown>>)[0];
   const floors = (floorRows as Array<Record<string, unknown>>)[0];
@@ -773,8 +856,8 @@ export const dashboard = asyncHandler(async (_req, res) => {
   });
 });
 export const arrears = asyncHandler(async (req, res) => {
-  const filters: string[] = ["rc.amount_due>rc.amount_paid"];
-  const values: Array<string | number | null> = [];
+  const filters: string[] = ["rc.organization_id=?", "rc.amount_due>rc.amount_paid"];
+  const values: Array<string | number | null> = [req.user!.organizationId];
   if (req.query.building_id) {
     filters.push("b.id=?");
     values.push(Number(req.query.building_id));
@@ -793,18 +876,18 @@ export const arrears = asyncHandler(async (req, res) => {
   );
   ok(res, rows);
 });
-export const auditLogs = asyncHandler(async (_req, res) => {
+export const auditLogs = asyncHandler(async (req, res) => {
   const [rows] = await pool.query(
-    "SELECT a.*,u.name AS user_name FROM audit_logs a LEFT JOIN users u ON u.id=a.user_id ORDER BY a.created_at DESC LIMIT 200",
+    "SELECT a.*,u.name AS user_name FROM audit_logs a INNER JOIN users u ON u.id=a.user_id AND u.organization_id=? ORDER BY a.created_at DESC LIMIT 200", [req.user!.organizationId],
   );
   ok(res, rows);
 });
 export const report = asyncHandler(async (req, res) => {
   const sql = req.path.endsWith("occupancy")
-    ? "SELECT b.name,COUNT(u.id) AS total_units,SUM(u.status='OCCUPIED') AS occupied_units,SUM(u.status='VACANT') AS vacant_units FROM buildings b LEFT JOIN units u ON u.building_id=b.id GROUP BY b.id"
+    ? "SELECT b.name,COUNT(u.id) AS total_units,SUM(u.status='OCCUPIED') AS occupied_units,SUM(u.status='VACANT') AS vacant_units FROM buildings b LEFT JOIN units u ON u.building_id=b.id WHERE b.organization_id=? GROUP BY b.id"
     : req.path.endsWith("rent")
-      ? "SELECT DATE_FORMAT(payment_date,'%Y-%m') AS period,SUM(amount) AS collected FROM payments GROUP BY period ORDER BY period"
-      : "SELECT payment_date,receipt_number,amount,payment_method FROM payments ORDER BY payment_date DESC LIMIT 500";
-  const [rows] = await pool.query(sql);
+      ? "SELECT DATE_FORMAT(payment_date,'%Y-%m') AS period,SUM(amount) AS collected FROM payments WHERE organization_id=? GROUP BY period ORDER BY period"
+      : "SELECT payment_date,receipt_number,amount,payment_method FROM payments WHERE organization_id=? ORDER BY payment_date DESC LIMIT 500";
+  const [rows] = await pool.query(sql, [req.user!.organizationId]);
   ok(res, rows, "Report retrieved");
 });

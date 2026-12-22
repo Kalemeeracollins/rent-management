@@ -16,8 +16,8 @@ import {
 } from "../../validators/schemas.js";
 
 export const maintenanceRouter = Router();
-const operations = authorize("OWNER", "ADMIN", "STAFF");
-const management = authorize("OWNER", "ADMIN");
+const operations = authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN", "CARETAKER", "STAFF");
+const management = authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN");
 maintenanceRouter.get("/", validate(listFilterSchema), listMaintenance);
 maintenanceRouter.post(
   "/",

@@ -9,7 +9,7 @@ import {
 } from "./users.validation.js";
 
 export const usersRouter = Router();
-usersRouter.use(authorize("OWNER", "ADMIN"));
+usersRouter.use(authorize("SUPER_ADMIN", "OWNER", "MANAGER", "ADMIN"));
 usersRouter.get("/", validate(usersListSchema), list);
 usersRouter.post("/", validate(userSchema), create);
 usersRouter.patch("/:id", validate(userPatchSchema), update);

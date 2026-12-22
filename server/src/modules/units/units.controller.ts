@@ -14,34 +14,34 @@ const id = (req: Request) => {
 export const list = asyncHandler(async (req, res) =>
   ok(
     res,
-    await service.listUnits(String(req.query.search ?? "")),
+    await service.listUnits(req.user!.organizationId, String(req.query.search ?? "")),
     "Rooms retrieved",
   ),
 );
 export const get = asyncHandler(async (req, res) =>
-  ok(res, await service.getUnit(id(req)), "Room retrieved"),
+  ok(res, await service.getUnit(id(req), req.user!.organizationId), "Room retrieved"),
 );
 export const create = asyncHandler(async (req, res) =>
   ok(
     res,
-    await service.createUnit(req.body, req.user!.id, req.ip),
+    await service.createUnit(req.body, req.user!.id, req.user!.organizationId, req.ip),
     "Room created successfully",
   ),
 );
 export const update = asyncHandler(async (req, res) =>
   ok(
     res,
-    await service.updateUnit(id(req), req.body, req.user!.id, req.ip),
+    await service.updateUnit(id(req), req.body, req.user!.id, req.user!.organizationId, req.ip),
     "Room updated successfully",
   ),
 );
 export const remove = asyncHandler(async (req, res) =>
   ok(
     res,
-    await service.deleteUnit(id(req), req.user!.id, req.ip),
+    await service.deleteUnit(id(req), req.user!.id, req.user!.organizationId, req.ip),
     "Room deleted successfully",
   ),
 );
 export const assign = asyncHandler(async (req, res) =>
-  ok(res, await createLease({ ...req.body, unit_id: id(req) }, req.user!.id, req.ip), "Room assigned successfully"),
+  ok(res, await createLease({ ...req.body, unit_id: id(req) }, req.user!.id, req.user!.organizationId, req.ip), "Room assigned successfully"),
 );

@@ -23,20 +23,20 @@ export const list = asyncHandler(async (req, res) => {
     order?: string;
     page: number;
     limit: number;
-  });
+  }, req.user!.organizationId);
   ok(res, result.rows, "Users retrieved", pageMeta(page, limit, result.total));
 });
 export const create = asyncHandler(async (req, res) =>
   ok(
     res,
-    await service.createUser(req.body, req.user!.id, req.ip),
+    await service.createUser(req.body, req.user!.id, req.user!.role, req.user!.organizationId, req.ip),
     "User created successfully",
   ),
 );
 export const update = asyncHandler(async (req, res) =>
   ok(
     res,
-    await service.updateUser(id(req), req.body, req.user!.id, req.ip),
+    await service.updateUser(id(req), req.body, req.user!.id, req.user!.role, req.user!.organizationId, req.ip),
     "User updated successfully",
   ),
 );

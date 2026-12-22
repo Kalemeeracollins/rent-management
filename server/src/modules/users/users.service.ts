@@ -1,4 +1,4 @@
-import bcrypt from "bcryptjs";
+import { hash as hashArgon2id, Algorithm } from "@node-rs/argon2";
 import { AppError } from "../../errors/AppError.js";
 import { audit } from "../../services/audit.service.js";
 import {
@@ -7,6 +7,7 @@ import {
   updateUser as writeUser,
 } from "./users.repository.js";
 import type { CreateUserInput, UpdateUserInput } from "./users.types.js";
+import type { Role } from "../../types/roles.js";
 
 export async function listUsers(filters: {
   search?: string;
@@ -16,18 +17,26 @@ export async function listUsers(filters: {
   order?: string;
   page: number;
   limit: number;
-}) {
-  return readUsers(filters);
+}, organizationId: number) {
+  return readUsers(filters, organizationId);
 }
 export async function createUser(
   input: CreateUserInput,
   actorId: number,
+  actorRole: Role,
+  organizationId: number,
   ip?: string,
 ) {
-  if (input.role === "OWNER")
-    throw new AppError(403, "Only an owner can create another owner");
+  if (["OWNER", "SUPER_ADMIN"].includes(input.role))
+    throw new AppError(403, "This role cannot be created from the organization user manager");
+  if (actorRole === "MANAGER" && input.role !== "STAFF")
+    throw new AppError(403, "Managers may only create staff users");
   try {
-    const id = await insertUser(input, await bcrypt.hash(input.password, 12));
+    const id = await insertUser(
+      input,
+      await hashArgon2id(input.password, { algorithm: Algorithm.Argon2id }),
+      organizationId,
+    );
     await audit(
       actorId,
       "CREATE_USER",
@@ -47,16 +56,23 @@ export async function updateUser(
   id: number,
   input: UpdateUserInput,
   actorId: number,
+  actorRole: Role,
+  organizationId: number,
   ip?: string,
 ) {
   if (id === actorId && input.status && input.status !== "ACTIVE")
     throw new AppError(409, "You cannot deactivate your own account");
-  if (input.role === "OWNER")
-    throw new AppError(403, "Only an owner can assign the owner role");
+  if (["OWNER", "SUPER_ADMIN"].includes(input.role ?? ""))
+    throw new AppError(403, "This role cannot be assigned from the organization user manager");
+  if (actorRole === "MANAGER" && input.role && input.role !== "STAFF")
+    throw new AppError(403, "Managers may only assign staff users");
   await writeUser(
     id,
     input,
-    input.password ? await bcrypt.hash(input.password, 12) : undefined,
+    input.password
+      ? await hashArgon2id(input.password, { algorithm: Algorithm.Argon2id })
+    : undefined,
+    organizationId,
   );
   await audit(actorId, "UPDATE_USER", "USER", id, "User account updated", ip);
   return { id };
