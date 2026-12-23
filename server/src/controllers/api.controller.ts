@@ -130,17 +130,17 @@ export const listTenants = asyncHandler(async (req, res) => {
     filters.push("t.status=?");
     filterValues.push(String(req.query.status));
   }
+  if (req.query.occupancy === "OCCUPIED") filters.push("EXISTS (SELECT 1 FROM leases lo WHERE lo.tenant_id=t.id AND lo.organization_id=t.organization_id AND lo.status='ACTIVE')");
+  if (req.query.occupancy === "NOT_OCCUPIED") filters.push("NOT EXISTS (SELECT 1 FROM leases lo WHERE lo.tenant_id=t.id AND lo.organization_id=t.organization_id AND lo.status='ACTIVE')");
   if (req.query.building_id) {
     filters.push(`EXISTS (
       SELECT 1 FROM leases lb
-      JOIN units ub ON ub.id=lb.unit_id AND ub.organization_id=t.organization_id
+      JOIN units ub ON ub.id=lb.unit_id AND ub.organization_id=lb.organization_id
       WHERE lb.tenant_id=t.id AND lb.organization_id=t.organization_id
         AND lb.status='ACTIVE' AND ub.building_id=?
     )`);
     filterValues.push(Number(req.query.building_id));
   }
-  if (req.query.occupancy === "OCCUPIED") filters.push("EXISTS (SELECT 1 FROM leases lo WHERE lo.tenant_id=t.id AND lo.organization_id=t.organization_id AND lo.status='ACTIVE')");
-  if (req.query.occupancy === "NOT_OCCUPIED") filters.push("NOT EXISTS (SELECT 1 FROM leases lo WHERE lo.tenant_id=t.id AND lo.organization_id=t.organization_id AND lo.status='ACTIVE')");
   filters.push("(t.full_name LIKE ? OR t.business_name LIKE ? OR t.phone LIKE ? OR t.email LIKE ? OR t.tenant_number LIKE ?)");
   filterValues.push(search, search, search, search, search);
   const where = filters.join(" AND ");
@@ -149,9 +149,9 @@ export const listTenants = asyncHandler(async (req, res) => {
     filterValues,
   )) as unknown as [[{ total: number }], unknown];
   const [rows] = await pool.execute(
-    `SELECT t.id,t.tenant_number,t.full_name,t.business_name,t.phone,t.email,t.address,t.national_id_optional,t.emergency_contact,t.notes,t.user_id,t.status,
+    `SELECT t.id,t.tenant_number,t.full_name,t.business_name,t.phone,t.email,t.address,t.emergency_contact,t.notes,t.user_id,t.status,
       CASE WHEN l.id IS NULL THEN 'NOT_OCCUPIED' ELSE 'OCCUPIED' END AS occupancy,
-      l.id AS lease_id,u.id AS unit_id,u.unit_number,b.id AS building_id,b.name AS building,COALESCE(l.monthly_rent,0) AS monthly_rent,
+      l.id AS lease_id,u.id AS unit_id,u.unit_number,b.name AS building,COALESCE(l.monthly_rent,0) AS monthly_rent,
       COALESCE((SELECT SUM(amount) FROM payments p WHERE p.tenant_id=t.id AND p.organization_id=?),0) AS amount_paid,
       (SELECT email FROM users tu WHERE tu.id=t.user_id) AS user_email
       FROM tenants t
@@ -192,15 +192,12 @@ export const createTenant = asyncHandler(async (req, res) => {
   const number = `TEN-${Date.now()}`;
   if (req.body.user_id !== undefined && req.body.user_id !== null) {
     const [[user]] = (await pool.execute(
-      "SELECT id FROM users WHERE id=? AND organization_id=? AND role='TENANT' AND status='ACTIVE'",
+      `SELECT u.id FROM users u
+       WHERE u.id=? AND u.organization_id=? AND u.role='TENANT' AND u.status='ACTIVE'
+         AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.user_id=u.id AND t.organization_id=u.organization_id)`,
       [req.body.user_id, req.user!.organizationId],
     )) as unknown as [[{ id: number } | undefined], unknown];
     if (!user) throw new AppError(422, "The selected user must be an active tenant user in this organization");
-    const [[linked]] = (await pool.execute(
-      "SELECT id FROM tenants WHERE user_id=? AND organization_id=? LIMIT 1",
-      [req.body.user_id, req.user!.organizationId],
-    )) as unknown as [[{ id: number } | undefined], unknown];
-    if (linked) throw new AppError(409, "This user is already linked to a tenant");
   }
   const [result] = await pool.execute(
     "INSERT INTO tenants (tenant_number,organization_id,user_id,full_name,business_name,phone,email,address,national_id_optional,emergency_contact,notes,status) VALUES (?,?,?, ?,?,?,?,?,?,?,?,'ACTIVE')",
@@ -231,11 +228,6 @@ export const createTenant = asyncHandler(async (req, res) => {
 });
 export const updateTenant = asyncHandler(async (req, res) => {
   const id = resourceId(req);
-  const [[existing]] = (await pool.execute(
-    "SELECT id FROM tenants WHERE id=? AND organization_id=?",
-    [id, req.user!.organizationId],
-  )) as unknown as [[{ id: number } | undefined], unknown];
-  if (!existing) throw new AppError(404, "Tenant not found");
   const fields = [
     "full_name",
     "business_name",
@@ -255,15 +247,13 @@ export const updateTenant = asyncHandler(async (req, res) => {
   );
   if (req.body.user_id !== undefined && req.body.user_id !== null) {
     const [[user]] = (await pool.execute(
-      "SELECT id FROM users WHERE id=? AND organization_id=? AND role='TENANT' AND status='ACTIVE'",
-      [req.body.user_id, req.user!.organizationId],
-    )) as unknown as [[{ id: number } | undefined], unknown];
-    if (!user) throw new AppError(422, "The selected user must be an active tenant user in this organization");
-    const [[linked]] = (await pool.execute(
-      "SELECT id FROM tenants WHERE user_id=? AND organization_id=? AND id<>? LIMIT 1",
+      `SELECT u.id FROM users u
+       WHERE u.id=? AND u.organization_id=? AND u.role='TENANT' AND u.status='ACTIVE'
+         AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.user_id=u.id
+           AND t.organization_id=u.organization_id AND t.id<>?)`,
       [req.body.user_id, req.user!.organizationId, id],
     )) as unknown as [[{ id: number } | undefined], unknown];
-    if (linked) throw new AppError(409, "This user is already linked to another tenant");
+    if (!user) throw new AppError(422, "The selected user must be an active tenant user in this organization");
   }
   await pool.execute(
     `UPDATE tenants SET ${supplied.map((field) => `${field}=?`).join(",")} WHERE id=? AND organization_id=?`,
@@ -279,6 +269,26 @@ export const updateTenant = asyncHandler(async (req, res) => {
   );
   ok(res, { id }, "Tenant updated successfully");
 });
+
+export const listAvailableTenantUsers = asyncHandler(async (req, res) => {
+  const tenantId = req.query.tenant_id ? Number(req.query.tenant_id) : null;
+  const [rows] = await pool.execute(
+    `SELECT u.id,u.name,u.email,u.status
+     FROM users u
+     WHERE u.organization_id=? AND u.role='TENANT'
+       AND (u.status='ACTIVE' OR u.id=(SELECT user_id FROM tenants
+         WHERE id=? AND organization_id=?))
+       AND NOT EXISTS (
+         SELECT 1 FROM tenants t
+         WHERE t.user_id=u.id AND t.organization_id=u.organization_id
+           AND (? IS NULL OR t.id<>?)
+       )
+     ORDER BY u.name`,
+    [req.user!.organizationId, tenantId, req.user!.organizationId, tenantId, tenantId],
+  );
+  ok(res, rows, "Available tenant portal users retrieved");
+});
+
 export const archiveTenant = asyncHandler(async (req, res) => {
   const id = resourceId(req);
   await pool.execute("UPDATE tenants SET status='ARCHIVED' WHERE id=? AND organization_id=?", [id, req.user!.organizationId]);

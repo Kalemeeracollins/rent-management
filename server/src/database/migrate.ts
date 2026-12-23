@@ -5,6 +5,7 @@ import { runUserMigration } from "../modules/users/user.migration.js";
 import { runBuildingMigration } from "../modules/buildings/building.migration.js";
 import { runTenantMigration } from "../modules/tenants/tenant.migration.js";
 import { runTenantPortalMigration } from "../modules/tenants/tenant-portal.migration.js";
+import { runTenantAssignmentMigration } from "../modules/tenants/tenant-assignment.migration.js";
 import { runFloorMigration } from "../modules/floors/floor.migration.js";
 import { runUnitMigration } from "../modules/units/unit.migration.js";
 import { runLeaseMigration } from "../modules/leases/lease.migration.js";
@@ -37,6 +38,7 @@ const migrations: Migration[] = [
   { name: "notifications/001_notifications", run: runNotificationMigration },
   { name: "audit-logs/001_audit_logs", run: runAuditLogMigration },
   { name: "organizations/001_multi_tenancy", run: runOrganizationMigration },
+  { name: "tenants/003_tenant_user_assignment", run: runTenantAssignmentMigration },
   { name: "advanced/001_operations_and_payments", run: runAdvancedMigration },
 ];
 

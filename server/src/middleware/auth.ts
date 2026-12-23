@@ -10,6 +10,8 @@ type Claims = {
   email: string;
   role: Role;
   organizationId: number;
+  buildingId: number | null;
+  assignedBuildingId: number | null;
 };
 export const authenticate: RequestHandler = (req, _res, next) => {
   try {
@@ -18,6 +20,13 @@ export const authenticate: RequestHandler = (req, _res, next) => {
     const claims = jwt.verify(value.slice(7), env.jwtSecret) as Claims;
     if (!Number.isInteger(claims.organizationId) || claims.organizationId < 1) {
       throw new AppError(401, "Organization context is missing");
+    }
+    if (
+      claims.role === "MANAGER" &&
+      (!Number.isInteger(claims.assignedBuildingId) ||
+        claims.assignedBuildingId !== claims.buildingId)
+    ) {
+      throw new AppError(403, "Manager is not assigned to this building");
     }
     req.user = claims;
     next();

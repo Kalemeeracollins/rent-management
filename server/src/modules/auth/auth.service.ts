@@ -52,6 +52,8 @@ export async function authenticateUser(
     email: user.email,
     role: user.role,
     organizationId: Number(user.organization_id),
+    buildingId: user.organization_building_id ?? null,
+    assignedBuildingId: user.assigned_building_id ?? null,
   };
   return {
     token: jwt.sign(claims, env.jwtSecret, { expiresIn: env.accessTokenExpiresIn as jwt.SignOptions["expiresIn"] }),
@@ -89,7 +91,15 @@ export async function refreshAccessToken(refreshToken: string, ip?: string) {
     )) as unknown as [[{ id: string; user_id: number; organization_id: number; name: string; email: string; role: AuthClaims["role"] }?], unknown];
     if (!session) throw new AppError(401, "Invalid or expired refresh token");
     await connection.execute("UPDATE refresh_sessions SET revoked_at=NOW() WHERE id=?", [session.id]);
-    const claims: AuthClaims = { id: session.user_id, name: session.name, email: session.email, role: session.role, organizationId: session.organization_id };
+    const claims: AuthClaims = {
+      id: session.user_id,
+      name: session.name,
+      email: session.email,
+      role: session.role,
+      organizationId: session.organization_id,
+      buildingId: null,
+      assignedBuildingId: null,
+    };
     const newToken = crypto.randomBytes(48).toString("base64url");
     await connection.execute(
       "INSERT INTO refresh_sessions(id,organization_id,user_id,token_hash,ip_address,expires_at) VALUES(UUID(),?,?,?,?,DATE_ADD(NOW(),INTERVAL 30 DAY))",

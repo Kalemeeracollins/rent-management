@@ -19,11 +19,27 @@ export const paginationSchema = z.object({
       page: z.coerce.number().int().positive().optional(),
       limit: z.coerce.number().int().min(1).max(100).optional(),
       search: z.string().max(100).optional(),
-      status: z.enum(["ACTIVE", "INACTIVE", "ARCHIVED"]).optional(),
-      occupancy: z.enum(["OCCUPIED", "NOT_OCCUPIED"]).optional(),
-      building_id: id.optional(),
     })
     .passthrough(),
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+});
+export const tenantListSchema = z.object({
+  query: z.object({
+    page: z.coerce.number().int().positive().optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+    search: z.string().max(100).optional(),
+    status: z.enum(["ACTIVE", "INACTIVE", "ARCHIVED"]).optional(),
+    occupancy: z.enum(["OCCUPIED", "NOT_OCCUPIED"]).optional(),
+    building_id: z.coerce.number().int().positive().optional(),
+  }).passthrough(),
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+});
+export const tenantPortalUsersSchema = z.object({
+  query: z.object({
+    tenant_id: z.coerce.number().int().positive().optional(),
+  }).strict(),
   body: z.object({}).optional(),
   params: z.object({}).optional(),
 });

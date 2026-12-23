@@ -9,6 +9,8 @@ declare global {
         email: string;
         role: Role;
         organizationId: number;
+        buildingId: number | null;
+        assignedBuildingId: number | null;
       };
     }
   }
