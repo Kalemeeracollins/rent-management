@@ -8,4 +8,6 @@ export type UnitInput = {
   monthly_rent: number;
   status?: "VACANT" | "OCCUPIED" | "RESERVED" | "MAINTENANCE";
 };
-export type UnitPatch = Partial<UnitInput>;
+export type UnitPatch = Omit<Partial<UnitInput>, "floor_id"> & {
+  floor_id?: number | null;
+};

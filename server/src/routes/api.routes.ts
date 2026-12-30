@@ -54,6 +54,7 @@ apiRouter.get("/reports/arrears", portfolioRoles, arrears);
 apiRouter.get("/reports/tenants", portfolioRoles, validate(paginationSchema), listTenants);
 apiRouter.get(
   "/reports/maintenance",
+  portfolioRoles,
   validate(listFilterSchema),
   listMaintenance,
 );

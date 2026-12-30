@@ -11,10 +11,31 @@ export async function listUnits(organizationId: number, search = "") {
 }
 export async function findUnit(id: number, organizationId: number) {
   const [rows] = await pool.execute(
-    "SELECT u.*,b.name AS building,f.name AS floor FROM units u JOIN buildings b ON b.id=u.building_id LEFT JOIN floors f ON f.id=u.floor_id WHERE u.id=? AND u.organization_id=?",
-    [id, organizationId],
+    "SELECT u.*,b.name AS building,f.name AS floor FROM units u JOIN buildings b ON b.id=u.building_id AND b.organization_id=? LEFT JOIN floors f ON f.id=u.floor_id AND f.organization_id=? WHERE u.id=? AND u.organization_id=?",
+    [organizationId, organizationId, id, organizationId],
   );
   return (rows as Record<string, unknown>[])[0];
+}
+export async function buildingBelongsToOrganization(
+  buildingId: number,
+  organizationId: number,
+) {
+  const [rows] = await pool.execute(
+    "SELECT id FROM buildings WHERE id=? AND organization_id=?",
+    [buildingId, organizationId],
+  );
+  return (rows as unknown[]).length > 0;
+}
+export async function floorBelongsToBuilding(
+  floorId: number,
+  buildingId: number,
+  organizationId: number,
+) {
+  const [rows] = await pool.execute(
+    "SELECT id FROM floors WHERE id=? AND building_id=? AND organization_id=?",
+    [floorId, buildingId, organizationId],
+  );
+  return (rows as unknown[]).length > 0;
 }
 export async function insertUnit(input: UnitInput, organizationId: number) {
   const [result] = await pool.execute(

@@ -2,6 +2,16 @@ import { z } from "zod";
 
 const id = z.coerce.number().int().positive();
 const money = z.coerce.number().positive().finite();
+const paymentAmount = z.preprocess(
+  (value) =>
+    typeof value === "number" && Number.isFinite(value)
+      ? String(value)
+      : value,
+  z
+    .string()
+    .regex(/^\d{1,13}(?:\.\d{1,2})?$/, "Amount must have at most two decimal places")
+    .refine((value) => /[1-9]/.test(value), "Amount must be greater than zero"),
+);
 const date = z.string().date();
 export const loginSchema = z.object({
   body: z.object({ email: z.string().email(), password: z.string().min(8), mfaToken: z.string().regex(/^\d{6}$/).optional() }),
@@ -126,13 +136,23 @@ export const paymentSchema = z.object({
     tenant_id: id,
     unit_id: id,
     lease_id: id,
-    amount: money,
+    amount: paymentAmount,
     payment_date: date.optional(),
     payment_method: z.enum(["CASH", "MOBILE_MONEY", "BANK", "OTHER"]),
     transaction_reference: z.string().max(120).optional(),
     period_from: date.optional(),
     period_to: date.optional(),
     notes: z.string().max(2000).optional(),
+  }),
+  query: z.object({}).optional(),
+  params: z.object({}).optional(),
+});
+export const rentChargeGenerationSchema = z.object({
+  body: z.object({
+    billing_period: z.string().regex(
+      /^[1-9]\d{3}-(0[1-9]|1[0-2])$/,
+      "Billing period must use YYYY-MM format",
+    ),
   }),
   query: z.object({}).optional(),
   params: z.object({}).optional(),
@@ -210,7 +230,7 @@ export const unitSchema = z.object({
 export const unitPatchSchema = z.object({
   body: z
     .object({
-      floor_id: id.optional(),
+      floor_id: id.nullable().optional(),
       unit_number: z.string().trim().min(1).max(50).optional(),
       unit_type: z.enum(["SHOP", "OFFICE", "ROOM", "OTHER"]).optional(),
       name: z.string().max(120).optional(),

@@ -1,5 +1,6 @@
 import { pool } from "../database/pool.js";
 import { AppError } from "../errors/AppError.js";
+import { planPaymentAllocations } from "./payment-allocation.js";
 
 export async function recordPayment(
   input: {
@@ -7,7 +8,7 @@ export async function recordPayment(
     tenantId: number;
     unitId: number;
     leaseId: number;
-    amount: number;
+    amount: string;
     paymentDate?: string;
     paymentMethod: string;
     transactionReference?: string;
@@ -65,27 +66,44 @@ export async function recordPayment(
     );
     const paymentId = (insert as { insertId: number }).insertId;
     const [charges] = await connection.execute(
-      "SELECT id,amount_due,amount_paid FROM rent_charges WHERE lease_id=? AND organization_id=? AND status IN ('UNPAID','PARTIALLY_PAID','OVERDUE') ORDER BY due_date,id FOR UPDATE",
+      "SELECT id,CAST(amount_due AS CHAR) AS amount_due,CAST(amount_paid AS CHAR) AS amount_paid FROM rent_charges WHERE lease_id=? AND organization_id=? AND status IN ('UNPAID','PARTIALLY_PAID','OVERDUE') ORDER BY due_date,id FOR UPDATE",
       [input.leaseId, input.organizationId],
     );
-    let remaining = input.amount;
-    for (const charge of charges as Array<{
-      id: number;
-      amount_due: number;
-      amount_paid: number;
-    }>) {
-      if (remaining <= 0) break;
-      const applied = Math.min(
-        remaining,
-        Number(charge.amount_due) - Number(charge.amount_paid),
+    const allocationPlan = planPaymentAllocations(
+      input.amount,
+      charges as Array<{
+        id: number;
+        amount_due: string;
+        amount_paid: string;
+      }>,
+    );
+    for (const allocation of allocationPlan.allocations) {
+      await connection.execute(
+        "INSERT INTO payment_allocations(organization_id,payment_id,rent_charge_id,amount) VALUES(?,?,?,?)",
+        [
+          input.organizationId,
+          paymentId,
+          allocation.rentChargeId,
+          allocation.amount,
+        ],
       );
-      const newPaid = Number(charge.amount_paid) + applied;
       await connection.execute(
         "UPDATE rent_charges SET amount_paid=?,status=CASE WHEN ?>=amount_due THEN 'PAID' WHEN due_date<CURDATE() THEN 'OVERDUE' ELSE 'PARTIALLY_PAID' END WHERE id=?",
-        [newPaid, newPaid, charge.id],
+        [
+          allocation.newAmountPaid,
+          allocation.newAmountPaid,
+          allocation.rentChargeId,
+        ],
       );
-      remaining -= applied;
     }
+    await connection.execute(
+      "INSERT INTO payment_allocation_summaries(organization_id,payment_id,unapplied_amount) VALUES(?,?,?)",
+      [
+        input.organizationId,
+        paymentId,
+        allocationPlan.unappliedAmount,
+      ],
+    );
     await connection.execute(
       "INSERT INTO audit_logs (user_id,action,entity_type,entity_id,description,ip_address) VALUES (?,?,?,?,?,?)",
       [
@@ -101,7 +119,7 @@ export async function recordPayment(
     return {
       id: paymentId,
       receiptNumber: receipt,
-      unappliedAmount: remaining,
+      unappliedAmount: allocationPlan.unappliedAmount,
     };
   } catch (error) {
     await connection.rollback();
@@ -115,9 +133,13 @@ export async function recordPayment(
 
 export async function getReceipt(id: number, organizationId: number) {
   const [rows] = await pool.execute(
-    "SELECT p.id,p.receipt_number,p.payment_date,p.amount,p.payment_method,p.transaction_reference,p.period_from,p.period_to,t.full_name,t.business_name,u.unit_number,b.name AS building,usr.name AS recorded_by,COALESCE((SELECT SUM(rc.amount_due-rc.amount_paid) FROM rent_charges rc WHERE rc.tenant_id=p.tenant_id AND rc.organization_id=p.organization_id),0) AS remaining_balance FROM payments p JOIN tenants t ON t.id=p.tenant_id AND t.organization_id=p.organization_id JOIN units u ON u.id=p.unit_id AND u.organization_id=p.organization_id JOIN buildings b ON b.id=u.building_id AND b.organization_id=p.organization_id JOIN users usr ON usr.id=p.recorded_by WHERE p.id=? AND p.organization_id=?",
+    "SELECT p.id,p.receipt_number,p.payment_date,p.amount,p.payment_method,p.transaction_reference,p.period_from,p.period_to,t.full_name,t.business_name,u.unit_number,b.name AS building,usr.name AS recorded_by,COALESCE((SELECT SUM(rc.amount_due-rc.amount_paid) FROM rent_charges rc WHERE rc.tenant_id=p.tenant_id AND rc.organization_id=p.organization_id),0) AS remaining_balance,(SELECT CAST(ps.unapplied_amount AS CHAR) FROM payment_allocation_summaries ps WHERE ps.payment_id=p.id AND ps.organization_id=p.organization_id) AS unapplied_amount FROM payments p JOIN tenants t ON t.id=p.tenant_id AND t.organization_id=p.organization_id JOIN units u ON u.id=p.unit_id AND u.organization_id=p.organization_id JOIN buildings b ON b.id=u.building_id AND b.organization_id=p.organization_id JOIN users usr ON usr.id=p.recorded_by WHERE p.id=? AND p.organization_id=?",
     [id, organizationId],
   );
   if (!(rows as unknown[]).length) throw new AppError(404, "Payment not found");
-  return (rows as unknown[])[0];
+  const [allocations] = await pool.execute(
+    "SELECT pa.amount,rc.billing_period,rc.due_date FROM payment_allocations pa JOIN rent_charges rc ON rc.id=pa.rent_charge_id AND rc.organization_id=pa.organization_id WHERE pa.payment_id=? AND pa.organization_id=? ORDER BY rc.due_date,rc.id",
+    [id, organizationId],
+  );
+  return { ...(rows as Record<string, unknown>[])[0], allocations };
 }

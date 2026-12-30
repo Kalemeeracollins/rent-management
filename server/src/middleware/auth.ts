@@ -21,13 +21,6 @@ export const authenticate: RequestHandler = (req, _res, next) => {
     if (!Number.isInteger(claims.organizationId) || claims.organizationId < 1) {
       throw new AppError(401, "Organization context is missing");
     }
-    if (
-      claims.role === "MANAGER" &&
-      (!Number.isInteger(claims.assignedBuildingId) ||
-        claims.assignedBuildingId !== claims.buildingId)
-    ) {
-      throw new AppError(403, "Manager is not assigned to this building");
-    }
     req.user = claims;
     next();
   } catch (error) { next(error instanceof AppError ? error : new AppError(401, "Invalid or expired token")); }

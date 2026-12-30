@@ -414,6 +414,11 @@ export const getFloor = asyncHandler(async (req, res) => {
   ok(res, { ...floor, units });
 });
 export const createFloor = asyncHandler(async (req, res) => {
+  const [[building]] = (await pool.execute(
+    "SELECT id FROM buildings WHERE id=? AND organization_id=?",
+    [req.body.building_id, req.user!.organizationId],
+  )) as unknown as [[{ id: number } | undefined], unknown];
+  if (!building) throw new AppError(404, "Building not found");
   const [result] = await pool.execute(
     "INSERT INTO floors(organization_id,building_id,name,floor_number,description) VALUES(?,?,?,?,?)",
     [

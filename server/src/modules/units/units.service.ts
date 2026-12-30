@@ -16,6 +16,7 @@ export async function createUnit(
   ip?: string,
 ) {
   try {
+    await validateLocation(input.building_id, input.floor_id, organizationId);
     const id = await repository.insertUnit(input, organizationId);
     await audit(actorId, "CREATE_UNIT", "UNIT", id, "Room created", ip);
     return { id };
@@ -35,6 +36,17 @@ export async function updateUnit(
   organizationId: number,
   ip?: string,
 ) {
+  const current = await repository.findUnit(id, organizationId);
+  if (!current) throw new AppError(404, "Unit not found");
+  const buildingId =
+    input.building_id ?? Number(current.building_id);
+  const floorId =
+    input.floor_id === undefined
+      ? current.floor_id === null
+        ? undefined
+        : Number(current.floor_id)
+      : input.floor_id;
+  await validateLocation(buildingId, floorId, organizationId);
   if (!(await repository.updateUnit(id, input, organizationId)))
     throw new AppError(404, "Unit not found or no fields to update");
   await audit(actorId, "UPDATE_UNIT", "UNIT", id, "Room updated", ip);
@@ -46,4 +58,30 @@ export async function deleteUnit(id: number, actorId: number, organizationId: nu
   await repository.deleteUnit(id, organizationId);
   await audit(actorId, "DELETE_UNIT", "UNIT", id, "Room deleted", ip);
   return { id };
+}
+
+async function validateLocation(
+  buildingId: number,
+  floorId: number | null | undefined,
+  organizationId: number,
+) {
+  if (
+    !(await repository.buildingBelongsToOrganization(
+      buildingId,
+      organizationId,
+    ))
+  ) {
+    throw new AppError(404, "Building not found");
+  }
+  if (
+    floorId !== undefined &&
+    floorId !== null &&
+    !(await repository.floorBelongsToBuilding(
+      floorId,
+      buildingId,
+      organizationId,
+    ))
+  ) {
+    throw new AppError(404, "Floor not found in the selected building");
+  }
 }

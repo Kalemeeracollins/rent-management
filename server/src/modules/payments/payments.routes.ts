@@ -7,13 +7,21 @@ import {
   listPayments,
   paymentReceipt,
 } from "../../controllers/api.controller.js";
+import { generateRentChargesController } from "./rent-charge-generation.controller.js";
 import {
   idSchema,
   listFilterSchema,
   paymentSchema,
+  rentChargeGenerationSchema,
 } from "../../validators/schemas.js";
 
 export const paymentsRouter = Router();
+paymentsRouter.post(
+  "/rent-charges/generate",
+  authorize("OWNER", "MANAGER", "ADMIN", "ACCOUNTANT"),
+  validate(rentChargeGenerationSchema),
+  generateRentChargesController,
+);
 paymentsRouter.get("/", validate(listFilterSchema), listPayments);
 paymentsRouter.get("/:id", validate(idSchema), getPayment);
 paymentsRouter.post(

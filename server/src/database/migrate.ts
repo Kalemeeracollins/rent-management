@@ -11,6 +11,7 @@ import { runUnitMigration } from "../modules/units/unit.migration.js";
 import { runLeaseMigration } from "../modules/leases/lease.migration.js";
 import { runRentChargeMigration } from "../modules/payments/rent-charge.migration.js";
 import { runPaymentMigration } from "../modules/payments/payment.migration.js";
+import { runPaymentAllocationMigration } from "../modules/payments/payment-allocation.migration.js";
 import { runMaintenanceMigration } from "../modules/maintenance/maintenance.migration.js";
 import { runDocumentMigration } from "../modules/documents/document.migration.js";
 import { runNotificationMigration } from "../modules/notifications/notification.migration.js";
@@ -38,6 +39,7 @@ const migrations: Migration[] = [
   { name: "notifications/001_notifications", run: runNotificationMigration },
   { name: "audit-logs/001_audit_logs", run: runAuditLogMigration },
   { name: "organizations/001_multi_tenancy", run: runOrganizationMigration },
+  { name: "payments/003_payment_allocations", run: runPaymentAllocationMigration },
   { name: "tenants/003_tenant_user_assignment", run: runTenantAssignmentMigration },
   { name: "advanced/001_operations_and_payments", run: runAdvancedMigration },
 ];
